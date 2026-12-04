@@ -39,7 +39,8 @@ test("profile selection bypasses prompt submission and initializes a fresh chat 
       ensureNewSession: async (profile) => { calls.push(["create", profile]); sessionIdRef.current = "new-session"; return "new-session"; },
       sendAgentCommand: async (sid, command) => { calls.push([sid, command.type, command.profile]); return state; },
       clearSlashCommands() {}, loadTools: async () => {},
-      setSystemPrompt() {}, syncLiveModel() {}, setExtensionStatuses() {}, setExtensionWidgets() {},
+      setSystemPrompt() {}, syncLiveModel() {},
+      applyExtensionDisplays(value) { assert.equal(value, state); },
     });
     await change("pair");
     if (!id) assert.deepEqual(calls.shift(), ["create", "pair"]);
