@@ -434,6 +434,17 @@ a.session-tree-main {
   --row-action-size: var(--row-button-compact);
 }
 
+/* Mention's icon is wide (MentionPathIcon, "@" and two text lines): a square
+   20px button was too small a target. The fill still covers the content box,
+   the icon plus its own margin. */
+.file-tree-wide-action {
+  width: auto;
+}
+
+.file-tree-wide-action > svg {
+  margin: 0 6px;
+}
+
 .session-tree-action:last-child,
 .session-tree .session-tree-group-action:last-child,
 .file-tree-action:last-child,
@@ -1194,7 +1205,7 @@ a.session-tree-main {
    gives way first, and on a row too narrow for the versions they take the
    sidebar's meta size (data-fit 2, which only they reach: "Pi Web" fits
    beside the three cells at the sidebar's 180px minimum; at 11px the
-   versions need 212px, and narrower they push Sort by date past the edge
+   versions need 217px, and narrower they push Sort by date past the edge
    for the few seconds they show). */
 .sidebar-brand {
   flex: none;
