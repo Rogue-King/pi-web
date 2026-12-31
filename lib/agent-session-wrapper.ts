@@ -122,6 +122,7 @@ type AgentSessionWrapperOptions = {
   /** A normal session: its cards are what its folder's sessions read without a runtime draw with. */
   rememberWebCards?: boolean;
   exactSystemPrompt?: () => string;
+  disposeProfileRuntime?: () => Promise<void>;
   chatOnly?: boolean;
   onAgentRunComplete?: AgentRunCompleteListener;
   suppressCompletionNotifications?: boolean;
@@ -378,6 +379,8 @@ export class AgentSessionWrapper {
   // get_state calls waiting for the binding, released early by a blocking dialog (waitForStateRead()).
   private blockingUiWaiters = new Set<() => void>();
   private readonly exactSystemPrompt?: () => string;
+  private readonly disposeProfileRuntime?: () => Promise<void>;
+  private shutdownHooksTimedOut = false;
   private readonly chatOnly: boolean;
   private readonly onAgentRunComplete?: AgentRunCompleteListener;
   private readonly onDirectTurnSettled?: (aborted: boolean) => void;
@@ -434,6 +437,7 @@ export class AgentSessionWrapper {
     options: AgentSessionWrapperOptions = {},
   ) {
     this.exactSystemPrompt = options.exactSystemPrompt;
+    this.disposeProfileRuntime = options.disposeProfileRuntime;
     this.chatOnly = options.chatOnly ?? false;
     this.ui = new ExtensionUiHost({
       sessionId: () => this.sessionId,
@@ -2352,7 +2356,13 @@ export class AgentSessionWrapper {
           this.extensionShutdownComplete = true;
           this.emitPiWeb({ type: "session_ended", sessionId: this.sessionId });
         }
-        this.resolveDisposed();
+        // A hook that outlived its deadline may still use the runtime.
+        const bindingPending = this.extensionBindingPromise && !this.extensionsBound && !this.extensionBindingError;
+        if (this.disposeProfileRuntime && !bindingPending && !this.shutdownHooksTimedOut) {
+          void this.disposeProfileRuntime().finally(this.resolveDisposed);
+        } else {
+          this.resolveDisposed();
+        }
       }
     };
 
@@ -2418,6 +2428,7 @@ export class AgentSessionWrapper {
         }
       } finally {
         this.destroy();
+        await this.disposed;
       }
     })();
     return this.shutdownPromise;
@@ -2439,6 +2450,7 @@ export class AgentSessionWrapper {
       await emit.call(this.inner.extensionRunner, { type: "session_shutdown", reason: "quit" });
     })();
     if (await this.raceShutdownDeadline(handled) === "timeout") {
+      this.shutdownHooksTimedOut = true;
       console.warn(
         `[pi-web] extensions did not finish session_shutdown for session ${this.sessionId} within ${SESSION_SHUTDOWN_DEADLINE_MS} ms; disposing it anyway`,
       );

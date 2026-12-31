@@ -1,6 +1,6 @@
 import type { ExtensionAPI, InlineExtension, LoadExtensionsResult, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createJiti } from "jiti";
-import { writeFile } from "node:fs/promises";
+import { readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { WorkflowProfilesResponse } from "./api-types";
@@ -55,7 +55,7 @@ export async function prepareSessionProfile(options: {
   cwd: string;
   sessionManager: SessionManager;
   profile?: string;
-}): Promise<{ agentDir: string; extension: InlineExtension } | undefined> {
+}): Promise<{ agentDir: string; extension: InlineExtension; dispose: () => Promise<void> } | undefined> {
   const selected = options.profile ?? readSessionProfile(options.sessionManager.getEntries()) ?? process.env.PI_WEB_PROFILE;
   if (selected === undefined) return undefined;
   validateSessionProfile(selected);
@@ -63,7 +63,7 @@ export async function prepareSessionProfile(options: {
   // shortcut: upstream has no SDK export; the pinned package carries the explicit runtime/state patch.
   const jiti = createProfileLoader();
   const { resolveInitialProfile } = await jiti.import<typeof import("pi-profile-switch/src/launcher/initial-profile.ts")>("pi-profile-switch/src/launcher/initial-profile.ts");
-  const { generateRuntimeDir } = await jiti.import<typeof import("pi-profile-switch/src/settings-generator.ts")>("pi-profile-switch/src/settings-generator.ts");
+  const { generateRuntimeDir, MANAGED_INSTANCE_FILES } = await jiti.import<typeof import("pi-profile-switch/src/settings-generator.ts")>("pi-profile-switch/src/settings-generator.ts");
   const { ensureStarterAssets } = await jiti.import<typeof import("pi-profile-switch/src/starter-assets.ts")>("pi-profile-switch/src/starter-assets.ts");
   const { readLaunchPlanFile } = await jiti.import<typeof import("pi-profile-switch/src/switching/apply-plan.ts")>("pi-profile-switch/src/switching/apply-plan.ts");
   const { default: profileExtension } = await jiti.import<typeof import("pi-profile-switch/extensions/pi-profile/index.ts")>("pi-profile-switch/extensions/pi-profile/index.ts");
@@ -80,10 +80,34 @@ export async function prepareSessionProfile(options: {
   for (const warning of new Set([...assets.warnings, ...initial.warnings, ...generated.warnings])) {
     console.warn(`[pi-web profile] ${warning}`);
   }
-  // Keep live sessions out of the CLI's stale-runtime sweep. Reclaimed after the Web process exits.
-  await writeFile(join(generated.runtimeDir, "pid"), String(process.pid));
+  const dispose = async () => {
+    try {
+      // A real trust file or extension directory may hold user state, not generated files.
+      const entries = await readdir(generated.runtimeDir, { withFileTypes: true });
+      if (entries.some((entry) => !entry.isSymbolicLink() && (
+        !entry.isFile() || !MANAGED_INSTANCE_FILES.has(entry.name)
+        || entry.name === "trust.json" || entry.name === "extensions"
+      ))) {
+        console.warn(`[pi-web profile] Kept runtime with non-generated state: ${generated.runtimeDir}`);
+        return;
+      }
+      await rm(generated.runtimeDir, { recursive: true, force: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        console.warn("[pi-web profile] Runtime cleanup failed:", error);
+      }
+    }
+  };
+  // Keep live sessions out of the CLI's stale-runtime sweep, which also handles crashes.
+  try {
+    await writeFile(join(generated.runtimeDir, "pid"), String(process.pid));
+  } catch (error) {
+    await dispose();
+    throw error;
+  }
   return {
     agentDir: generated.runtimeDir,
+    dispose,
     extension: {
       name: "pi-web-session-profile",
       factory: (pi: ExtensionAPI) => {

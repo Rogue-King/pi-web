@@ -789,12 +789,14 @@ export async function startRpcSession(
     ? sideRequestToolNames(pinnedToolNames, sideSystemMessages)
     : pinnedToolNames;
   const finishStartingSession = trackStartingSession(sessionCwd);
+  let disposeUnownedProfile: (() => Promise<void>) | undefined;
   const starting = (async () => {
     // Some extensions access the SDK's global theme even outside the terminal UI.
     if (!chatOnly) initTheme();
     const profile = !subagentResources && !chatOnly
       ? await prepareSessionProfile({ agentDir: getAgentDir(), cwd: sessionCwd, sessionManager, profile: options.profile })
       : undefined;
+    disposeUnownedProfile = profile?.dispose;
     const agentDir = profile?.agentDir ?? getAgentDir();
 
     // Determine which tools to pass based on requested toolNames.
@@ -1093,6 +1095,7 @@ export async function startRpcSession(
       }
       : undefined;
     const wrapper = new AgentSessionWrapper(inner, {
+      disposeProfileRuntime: profile?.dispose,
       webPlugins,
       rememberWebCards: !chatOnly && !subagentResources && !isSideChat,
       exactSystemPrompt,
@@ -1120,6 +1123,7 @@ export async function startRpcSession(
     });
     const realSessionId = inner.sessionId as string;
     registerRpcWrapper(wrapper);
+    disposeUnownedProfile = undefined;
     recordStartRegisteredId(sessionId, realSessionId);
 
     if (!switchToDeferredModel) reportRestoreFallback();
@@ -1134,7 +1138,10 @@ export async function startRpcSession(
     }
 
     return { session: wrapper, realSessionId };
-  })().finally(() => {
+  })().catch(async (error: unknown) => {
+    await disposeUnownedProfile?.();
+    throw error;
+  }).finally(() => {
     locks.delete(sessionId);
     forgetStartRegisteredId(sessionId);
     finishStartingSession();
